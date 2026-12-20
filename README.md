@@ -50,7 +50,7 @@ tar xzf Electrum-BTCQ-1.0.0.tar.gz && cd Electrum-BTCQ-1.0.0
 sh contrib/make_libmldsa65.sh macos          # builds electrum/libbtcq_mldsa65.dylib
 python3 -m venv venv
 venv/bin/pip install ".[gui,crypto]"
-venv/bin/python run_electrum                 # add --testnet for the BTCQ testnet
+venv/bin/electrum                            # add --testnet for the BTCQ testnet
 ```
 
 The same steps work on Linux (`sh contrib/make_libmldsa65.sh linux`).

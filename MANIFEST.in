@@ -29,3 +29,8 @@ global-exclude .git
 # We include both source (.po) and compiled (.mo) locale files (if present).
 # When building the "sourceonly" tar.gz, the build script explicitly deletes the compiled files.
 # exclude electrum/locale/locale/*/LC_MESSAGES/electrum.mo
+
+# BTCQ: ship libbtcq_mldsa65 when it was built in the tree (contrib/make_libmldsa65.sh) before
+# "pip install .", so the installed package finds it next to electrum/mldsa.py.
+include electrum/libbtcq_mldsa65.so
+include electrum/libbtcq_mldsa65.dylib
