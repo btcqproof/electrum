@@ -3,21 +3,20 @@
 # Note: This assumes $HOME/.local/bin is in your $PATH
 
 [Desktop Entry]
-Comment=Lightweight Bitcoin Client
+Comment=Lightweight BTCQ (Bitcoin Quantum Proof) wallet
 Exec=electrum %u
-GenericName[en_US]=Bitcoin Wallet
-GenericName=Bitcoin Wallet
+GenericName[en_US]=BTCQ Wallet
+GenericName=BTCQ Wallet
 Icon=electrum
-Name[en_US]=Electrum Bitcoin Wallet
-Name=Electrum Bitcoin Wallet
+Name[en_US]=Electrum-BTCQ
+Name=Electrum-BTCQ
 Categories=Finance;Network;
 StartupNotify=true
 StartupWMClass=electrum
 Terminal=false
 Type=Application
-MimeType=x-scheme-handler/bitcoin;x-scheme-handler/lightning;x-scheme-handler/lnurlp;x-scheme-handler/lnurlw;
 Actions=Testnet;
-Keywords=crypto;currency;BTC
+Keywords=crypto;currency;BTCQ
 
 [Desktop Action Testnet]
 Exec=electrum --testnet %u

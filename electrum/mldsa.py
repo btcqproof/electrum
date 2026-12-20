@@ -43,6 +43,7 @@ def _load_library():
     meipass = getattr(sys, '_MEIPASS', None)  # pyinstaller bundle
     if meipass:
         dirs += [meipass, os.path.join(meipass, 'electrum')]
+    dirs += [os.path.join(sys.prefix, 'lib')]  # AppImage: $APPDIR/usr/lib
     env = os.environ.get('BTCQ_MLDSA65_LIB')
     candidates = [env] if env else []
     for d in dirs:

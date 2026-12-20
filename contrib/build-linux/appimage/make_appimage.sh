@@ -88,6 +88,10 @@ else
 fi
 cp -f "$DLL_TARGET_DIR"/libsecp256k1.so.* "$APPDIR/usr/lib/" || fail "Could not copy libsecp to its destination"
 
+# BTCQ: ML-DSA-65 signatures
+"$CONTRIB"/make_libmldsa65.sh linux "$DLL_TARGET_DIR" || fail "Could not build libbtcq_mldsa65"
+cp -f "$DLL_TARGET_DIR"/libbtcq_mldsa65.so "$APPDIR/usr/lib/" || fail "Could not copy libbtcq_mldsa65 to its destination"
+
 
 if [ -f "$DLL_TARGET_DIR/libZXing.so" ]; then
     info "zxing-cpp already built, skipping"

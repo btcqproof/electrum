@@ -55,6 +55,9 @@ else
     "$CONTRIB"/make_zxing.sh || fail "Could not build zxing-cpp"
 fi
 
+# BTCQ: ML-DSA-65 signatures
+"$CONTRIB"/make_libmldsa65.sh win64 "$DLL_TARGET_DIR" || fail "Could not build libbtcq_mldsa65"
+
 if [ -f "$DLL_TARGET_DIR/libusb-1.0.dll" ]; then
     info "libusb already built, skipping"
 else
