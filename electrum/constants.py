@@ -150,9 +150,9 @@ class BitcoinMainnet(AbstractNet):
     NET_NAME = "mainnet"
     TESTNET = False
     BTCQ = True
-    WIF_PREFIX = 0x80
-    ADDRTYPE_P2PKH = 0
-    ADDRTYPE_P2SH = 5
+    WIF_PREFIX = 186  # BTCQ (Core base58Prefixes SECRET_KEY)
+    ADDRTYPE_P2PKH = 58  # BTCQ: "Q"
+    ADDRTYPE_P2SH = 60  # BTCQ: "R"
     SEGWIT_HRP = "btcq"
     BOLT11_HRP = "lnbtcq"
     GENESIS = "0000000082cc99e07b82609fa3a00774a40871904a15932bb9ab34ff66d68a2b"
