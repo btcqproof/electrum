@@ -5,6 +5,7 @@ from typing import List, NamedTuple, Any, Dict, Optional, Tuple, TYPE_CHECKING
 
 from electrum.gui.messages import TERMS_OF_USE_LATEST_VERSION
 
+from electrum import constants
 from electrum.i18n import _
 from electrum.interface import ServerAddr
 from electrum.keystore import hardware_keystore
@@ -353,6 +354,9 @@ class KeystoreWizard(AbstractWizard):
             seed_valid = self.supports_2fa()
         elif wallet_type == 'standard' and seed_type not in ['old', 'standard', 'segwit', 'bip39', 'slip39']:
             seed_valid = False
+        elif constants.net.BTCQ and seed_type not in ['standard', 'segwit']:
+            seed_valid = False
+            validation_message = _('BTCQ wallets use Electrum seeds (standard or segwit)')
         elif wallet_type == 'multisig' and seed_type not in ['standard', 'segwit', 'bip39', 'slip39']:
             seed_valid = False
 

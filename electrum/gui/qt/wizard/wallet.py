@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushB
 from electrum import platform
 from electrum.bip32 import is_bip32_derivation, BIP32Node, normalize_bip32_derivation, xpub_type
 from electrum.daemon import Daemon
+from electrum import constants
 from electrum.i18n import _
 from electrum.keystore import bip44_derivation, bip39_to_seed, purpose48_derivation, ScriptTypeNotSupported
 from electrum.plugin import run_hook, HardwarePluginLibraryUnavailable
@@ -398,6 +399,8 @@ class WCWalletType(WalletWizardComponent):
             ChoiceItem(key='imported', label=_('Import Bitcoin addresses or private keys')),
         ]
         choices = [c for c in wallet_kinds if c.key in wallet_types]
+        if constants.net.BTCQ:  # ML-DSA wallets are single-signature, seed-based
+            choices = [c for c in choices if c.key == 'standard']
 
         self.choice_w = ChoiceWidget(message=message, choices=choices, default_key='standard')
         self.layout().addWidget(self.choice_w)
@@ -419,6 +422,8 @@ class WCKeystoreType(WalletWizardComponent):
             ChoiceItem(key='masterkey', label=_('Use a master key')),
             ChoiceItem(key='hardware', label=_('Use a hardware device')),
         ]
+        if constants.net.BTCQ:
+            choices = choices[:2]
         self.choice_w = ChoiceWidget(message=message, choices=choices)
         self.layout().addWidget(self.choice_w)
         self.layout().addStretch(1)
@@ -592,7 +597,7 @@ class WCHaveSeed(WalletWizardComponent, Logger):
         self.can_passphrase = True
 
     def on_ready(self):
-        options = ['ext', 'electrum', 'bip39', 'slip39']
+        options = ['ext', 'electrum'] if constants.net.BTCQ else ['ext', 'electrum', 'bip39', 'slip39']
         if self.wizard_data['wallet_type'] == '2fa':
             options = ['ext', 'electrum']
         else:

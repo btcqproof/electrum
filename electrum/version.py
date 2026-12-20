@@ -1,3 +1,4 @@
+BTCQ_VERSION = '1.0.0'            # version of Electrum-BTCQ
 ELECTRUM_VERSION = '4.9.0'       # version of the client package
 
 PROTOCOL_VERSION_MIN = '1.4'     # electrum protocol

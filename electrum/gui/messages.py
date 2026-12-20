@@ -117,11 +117,11 @@ MSG_LN_UTXO_RESERVE = (
 
 # not to be translated
 MSG_TERMS_OF_USE = (
-"""1. Electrum is distributed under the MIT licence by Electrum Technologies GmbH. Most notably, this means that the Electrum software is provided as is, and that it comes without warranty.
+"""1. Electrum-BTCQ is a wallet for BTCQ (Bitcoin Quantum Proof). It is a fork of Electrum and is distributed under the MIT licence. It is not made, endorsed or supported by Electrum Technologies GmbH or the Electrum developers. The software is provided as is and comes without warranty.
 
-2. We are neither a bank nor a financial service provider. In addition, we do not store user account data, and we are not an intermediary in the interaction between our software and the Bitcoin blockchain. Therefore, we do not have the possibility to freeze funds or to undo a fraudulent transaction.
+2. We are neither a bank nor a financial service provider. We do not store user account data, and we are not an intermediary between this software and the BTCQ blockchain. We cannot freeze funds or undo a transaction.
 
-3. We do not provide private user support. All issue resolutions are public, and take place on Github or public forums. If someone posing as 'Electrum support' proposes to help you via a private channel, this person is most likely an imposter trying to steal your bitcoins."""
+3. We do not provide private user support. Issues are handled in public, on GitHub (github.com/btcqproof/electrum) and in the BTCQ community channels. If someone offers to help you through a private channel, they are most likely trying to steal your coins. Never share your seed."""
 )
 TERMS_OF_USE_LATEST_VERSION : int = 1  # bump this if we want users re-prompted due to changes
 

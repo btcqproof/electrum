@@ -66,7 +66,7 @@ from electrum.transaction import (Transaction, PartialTxInput, TxOutput,
 from electrum.wallet import (Multisig_Wallet, Abstract_Wallet,
                              sweep_preparations, InternalAddressCorruption,
                              CannotCPFP)
-from electrum.version import ELECTRUM_VERSION
+from electrum.version import ELECTRUM_VERSION, BTCQ_VERSION
 from electrum.network import Network, UntrustedServerReturnedError
 from electrum.exchange_rate import FxThread
 from electrum.simple_config import SimpleConfig
@@ -297,7 +297,8 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
         self.contacts.fetch_openalias(self.config)
 
         # If the option hasn't been set yet
-        if not config.cv.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS.is_set():
+        # BTCQ: there is no signed update feed for Electrum-BTCQ yet; never ask.
+        if False and not config.cv.AUTOMATIC_CENTRALIZED_UPDATE_CHECKS.is_set():
             choice = self.question(title="Electrum - " + _("Enable update check"),
                                    msg=_("For security reasons we advise that you always use the latest version of Electrum.") + " " +
                                        _("Would you like to be notified when there is a newer version of Electrum available?"))
@@ -628,10 +629,10 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
 
     @classmethod
     def get_app_name_and_version_str(cls) -> str:
-        name = "Electrum"
+        name = "Electrum-BTCQ"
         if constants.net.TESTNET:
             name += " " + constants.net.NET_NAME.capitalize()
-        return f"{name} {ELECTRUM_VERSION}"
+        return f"{name} {BTCQ_VERSION}"
 
     def watching_only_changed(self):
         name_and_version = self.get_app_name_and_version_str()
@@ -667,8 +668,8 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
         self.gui_object._warned_testnet = True
         msg = ''.join([
             _("You are in testnet mode."), ' ',
-            _("Testnet coins are worthless."), '\n',
-            _("Testnet is separate from the main Bitcoin network. It is used for testing.")
+            '\n',
+            _("The BTCQ testnet is separate from BTCQ mainnet. It is for practice and testing.")
         ])
         cb = QCheckBox(_("Don't show this again."))
         cb_checked = False
@@ -851,14 +852,11 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
             about_action.triggered.connect(self.show_about)
             about_action.setMenuRole(QAction.MenuRole.AboutRole)  # make sure OS recognizes it as "About"
             self.help_menu.addAction(about_action)
-        self.help_menu.addAction(_("&Changelog"), lambda: webopen(constants.RELEASE_NOTES_URL))
-        self.help_menu.addAction(_("&Check for updates"), self.show_update_check)
-        self.help_menu.addAction(_("&Official website"), lambda: webopen("https://electrum.org"))
+        self.help_menu.addAction(_("&Releases"), lambda: webopen(constants.GIT_REPO_URL + "/releases"))
+        self.help_menu.addAction(_("&BTCQ website"), lambda: webopen("https://btcquantumproof.com"))
         self.help_menu.addSeparator()
-        self.help_menu.addAction(_("&Documentation"), lambda: webopen("http://docs.electrum.org/")).setShortcut(QKeySequence.StandardKey.HelpContents)
-        if not constants.net.TESTNET:
-            self.help_menu.addAction(_("&Bitcoin Paper"), self.show_bitcoin_paper)
-        self.help_menu.addAction(_("&Report Bug"), self.show_report_bug)
+        self.help_menu.addAction(_("&Electrum documentation"), lambda: webopen("https://electrum.readthedocs.io/")).setShortcut(QKeySequence.StandardKey.HelpContents)
+        self.help_menu.addAction(_("&Report Bug"), lambda: webopen(constants.GIT_REPO_URL + "/issues"))
         self.help_menu.addSeparator()
         if self.network:
             self.help_menu.addAction(_("&Donate to server"), self.donate_to_server)
@@ -876,8 +874,11 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
             self.show_error(_('No donation address for this server'))
 
     def show_about(self):
-        QMessageBox.about(self, "Electrum",
-                          (_("Version")+" %s" % ELECTRUM_VERSION + "\n\n" +
+        QMessageBox.about(self, "Electrum-BTCQ",
+                          (_("Version")+" %s (based on Electrum %s)" % (BTCQ_VERSION, ELECTRUM_VERSION) + "\n\n" +
+                           "A wallet for BTCQ (Bitcoin Quantum Proof) with ML-DSA-65 post-quantum signatures. "
+                           "Fork of Electrum, MIT licence; not affiliated with Electrum Technologies GmbH. "
+                           "https://btcquantumproof.com" + "\n\n" +
                            _("Electrum's focus is speed, with low resource usage and simplifying Bitcoin.") + " " +
                            _("You do not need to perform regular backups, because your wallet can be "
                               "recovered from a secret phrase that you can memorize or write on paper.") + " " +
@@ -941,7 +942,7 @@ class ElectrumWindow(QMainWindow, MessageBoxMixin, Logger, QtEventListener):
 
     def notify(self, message):
         if self.tray:
-            self.tray.showMessage("Electrum", message, read_QIcon("electrum_dark_icon"), 20000)
+            self.tray.showMessage("Electrum-BTCQ", message, read_QIcon("electrum_dark_icon"), 20000)
 
     def timer_actions(self):
         # refresh invoices and requests because they show ETA
