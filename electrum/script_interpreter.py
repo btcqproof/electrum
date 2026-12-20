@@ -382,6 +382,7 @@ class SigVersion(enum.IntEnum):
     WITNESS_V0 = 1    # Witness v0 (P2WPKH and P2WSH); see BIP 141
     TAPROOT = 2       # Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, key path spending
     TAPSCRIPT = 3     # Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, script path, leaf 0xc0
+    MLDSA = 4         # BTCQ: witness v2 with 32-byte program (P2MLDSA), ML-DSA-65 signature
 
 
 WITNESS_V0_SCRIPTHASH_SIZE = 32
@@ -1605,6 +1606,9 @@ def SignatureHashSchnorr(
         # key_version must be 0 for now, representing the current version of
         # 32-byte public keys in the tapscript signature opcode execution.
         key_version = 0
+    elif sigversion == SigVersion.MLDSA:
+        ext_flag = 0  # BTCQ P2MLDSA: the BIP341 key-path message under another tag
+        key_version = None
     else:
         raise AssertionError("unexpected sigversion")
     assert in_pos < len(txdata.vin)
@@ -1663,6 +1667,8 @@ def SignatureHashSchnorr(
         assert execdata.codeseparator_pos is not None
         preimage.append(struct.pack('<I', execdata.codeseparator_pos))
 
+    if sigversion == SigVersion.MLDSA:
+        return bip340_tagged_hash(b"BTCQ/MLDSASighash", b''.join(preimage))
     return bip340_tagged_hash(b"TapSighash", b''.join(preimage))
 
 
@@ -1965,6 +1971,32 @@ def VerifyWitnessProgram(
             if flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION:
                 return ScriptError.DISCOURAGE_UPGRADABLE_TAPROOT_VERSION
             return _OK
+    elif witversion == 2 and len(program) == 32 and not is_p2sh:
+        # BTCQ P2MLDSA: witness <signature> <ML-DSA-65 public key>, program = SHA256(public key)
+        from . import mldsa
+        if len(stack) != 2:
+            return ScriptError.WITNESS_PROGRAM_MISMATCH
+        sig, pubkey = stack
+        if len(pubkey) != mldsa.PUBKEY_SIZE or sha256(pubkey) != program:
+            return ScriptError.WITNESS_PROGRAM_MISMATCH
+        if len(sig) not in (mldsa.SIGNATURE_SIZE, mldsa.SIGNATURE_SIZE + 1):
+            return ScriptError.SIG_DER
+        hash_type = Sighash.DEFAULT
+        if len(sig) == mldsa.SIGNATURE_SIZE + 1:
+            hash_type = sig[-1]
+            sig = sig[:-1]
+            if hash_type == Sighash.DEFAULT:
+                return ScriptError.SIG_HASHTYPE
+        execdata.annex_present = False
+        sighash = SignatureHashSchnorr(execdata, checker.txdata, checker.n_in, hash_type, SigVersion.MLDSA)
+        if sighash is None:
+            return ScriptError.SIG_HASHTYPE
+        if not mldsa.verify(sig, sighash, pubkey):
+            return ScriptError.EVAL_FALSE
+        return _OK
+    elif witversion == 3 and not is_p2sh:
+        # BTCQ P2QSH (post-quantum script path): not evaluated by this wallet; trust the network.
+        return _OK
     elif not is_p2sh and IsPayToAnchor(witversion, program):
         return _OK
     else:
