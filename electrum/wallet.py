@@ -2827,6 +2827,8 @@ class Abstract_Wallet(ABC, Logger, EventListener):
             return descriptor.PKHDescriptor(pubkey=pubkeys[0])
         elif script_type == 'p2wpkh':
             return descriptor.WPKHDescriptor(pubkey=pubkeys[0])
+        elif script_type == 'p2mldsa':
+            return descriptor.MLDSADescriptor(pubkey=pubkeys[0])
         elif script_type == 'p2wpkh-p2sh':
             wpkh = descriptor.WPKHDescriptor(pubkey=pubkeys[0])
             return descriptor.SHDescriptor(subdescriptor=wpkh)
@@ -4466,6 +4468,9 @@ class Standard_Wallet(Simple_Wallet, Deterministic_Wallet):
 
     def load_keystore(self):
         self.keystore = load_keystore(self.db, 'keystore')  # type: KeyStoreWithMPK
+        if getattr(self.keystore, 'type', None) == 'mldsa':
+            self.txin_type = 'p2mldsa'  # BTCQ
+            return
         try:
             xtype = bip32.xpub_type(self.keystore.xpub)
         except Exception:

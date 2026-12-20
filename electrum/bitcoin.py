@@ -635,7 +635,7 @@ PUBKEYHASH_SCRIPT_TYPES = ('p2pkh', 'p2wpkh', 'p2wpkh-p2sh')
 
 
 def is_segwit_script_type(txin_type: str) -> bool:
-    return txin_type in ('p2wpkh', 'p2wpkh-p2sh', 'p2wsh', 'p2wsh-p2sh')
+    return txin_type in ('p2wpkh', 'p2wpkh-p2sh', 'p2wsh', 'p2wsh-p2sh', 'p2mldsa')
 
 
 def serialize_privkey(secret: bytes, compressed: bool, txin_type: str, *,
@@ -718,6 +718,16 @@ def is_segwit_address(addr: str, *, net=None) -> bool:
     except Exception as e:
         return False
     return witprog is not None
+
+
+def is_mldsa_address(addr: str, *, net=None) -> bool:
+    """BTCQ: P2MLDSA address (witness v2, 32-byte program: SHA256 of the ML-DSA-65 key)."""
+    if net is None: net = constants.net
+    try:
+        witver, witprog = segwit_addr.decode_segwit_address(net.SEGWIT_HRP, addr)
+    except Exception as e:
+        return False
+    return witver == 2 and witprog is not None and len(witprog) == 32
 
 
 def is_taproot_address(addr: str, *, net=None) -> bool:

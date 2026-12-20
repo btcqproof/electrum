@@ -483,6 +483,16 @@ class TxInput:
                 self._is_taproot = bitcoin.is_taproot_address(self.address)
         return self._is_taproot
 
+    def is_mldsa(self) -> bool:
+        """BTCQ: whether this input spends a P2MLDSA output (witness v2)."""
+        if self.address:
+            return bitcoin.is_mldsa_address(self.address)
+        return False
+
+    def uses_bip341_sighash(self) -> bool:
+        """Taproot key path and BTCQ P2MLDSA sign the same BIP341 message (different tags)."""
+        return bool(self.is_taproot()) or self.is_mldsa()
+
     async def add_info_from_network(
             self,
             network: Optional['Network'],
@@ -1077,16 +1087,16 @@ class Transaction:
             if sighash is None:
                 sighash = txin.sighash
             if sighash is None:
-                sighash = Sighash.DEFAULT if txin.is_taproot() else Sighash.ALL
+                sighash = Sighash.DEFAULT if txin.uses_bip341_sighash() else Sighash.ALL
         assert sighash is not None
-        if (strict or txin.is_taproot()) and not Sighash.is_valid(sighash, is_taproot=txin.is_taproot()):
+        if (strict or txin.uses_bip341_sighash()) and not Sighash.is_valid(sighash, is_taproot=txin.uses_bip341_sighash()):
             # Undefined sighashes for legacy and segwit are non-standard but consensus-valid.
             # Undefined sighashes for taproot are invalid by consensus.
             raise Exception(f"SIGHASH_FLAG ({sighash}) not supported!")
         if sighash_cache is None:
             sighash_cache = SighashCache()
-        if txin.is_segwit():
-            if txin.is_taproot():
+        if txin.is_segwit() or txin.is_mldsa():
+            if txin.uses_bip341_sighash():
                 scache = sighash_cache.get_witver1_data_for_tx(self)
                 sighash_epoch = b"\x00"
                 hash_type = int.to_bytes(sighash, length=1, byteorder="little", signed=False)
@@ -1838,7 +1848,7 @@ class PartialTxInput(TxInput, PSBTSection):
         elif kt == PSBTInputType.PARTIAL_SIG:
             if key in self.sigs_ecdsa:
                 raise SerializationError(f"duplicate key: {repr(kt)}")
-            if len(key) not in (33, 65):
+            if len(key) not in (32, 33, 65):
                 raise SerializationError(f"key for {repr(kt)} has unexpected length: {len(key)}")
             self.sigs_ecdsa[key] = val
         elif kt == PSBTInputType.TAP_KEY_SIG:
@@ -1865,7 +1875,7 @@ class PartialTxInput(TxInput, PSBTSection):
         elif kt == PSBTInputType.BIP32_DERIVATION:
             if key in self.bip32_paths:
                 raise SerializationError(f"duplicate key: {repr(kt)}")
-            if len(key) not in (33, 65):
+            if len(key) not in (32, 33, 65):
                 raise SerializationError(f"key for {repr(kt)} has unexpected length: {len(key)}")
             self.bip32_paths[key] = unpack_bip32_root_fingerprint_and_int_path(val)
         elif kt == PSBTInputType.REDEEM_SCRIPT:
@@ -2093,6 +2103,13 @@ class PartialTxInput(TxInput, PSBTSection):
             return desc.is_taproot()
         return None
 
+    def is_mldsa(self) -> bool:
+        if super().is_mldsa():
+            return True
+        if desc := self.script_descriptor:
+            return desc.is_mldsa()
+        return False
+
     def already_has_some_signatures(self) -> bool:
         """Returns whether progress has been made towards completing this input."""
         return (bool(self.sigs_ecdsa)
@@ -2197,7 +2214,7 @@ class PartialTxOutput(TxOutput, PSBTSection):
         elif kt == PSBTOutputType.BIP32_DERIVATION:
             if key in self.bip32_paths:
                 raise SerializationError(f"duplicate key: {repr(kt)}")
-            if len(key) not in (33, 65):
+            if len(key) not in (32, 33, 65):
                 raise SerializationError(f"key for {repr(kt)} has unexpected length: {len(key)}")
             self.bip32_paths[key] = unpack_bip32_root_fingerprint_and_int_path(val)
         else:
@@ -2525,11 +2542,40 @@ class PartialTransaction(Transaction):
                     continue
                 _logger.info(f"adding signature for {pubkey.hex()}. spending utxo {txin.prevout.to_str()}")
                 sec = keypairs[pubkey]
+                if txin.is_mldsa():
+                    sig_and_pubkey = self.sign_txin_mldsa(i, pubkey, sec, sighash_cache=sighash_cache)
+                    self.add_signature_to_txin(txin_idx=i, signing_pubkey=pubkey, sig=sig_and_pubkey)
+                    continue
                 sig = self.sign_txin(i, sec, sighash_cache=sighash_cache)
                 self.add_signature_to_txin(txin_idx=i, signing_pubkey=pubkey, sig=sig)
 
         _logger.debug(f"tx.sign() finished. is_complete={self.is_complete()}")
         self.invalidate_ser_cache()
+
+    def sign_txin_mldsa(
+        self,
+        txin_index: int,
+        program: bytes,
+        key_seed: bytes,
+        *,
+        sighash_cache: SighashCache | None = None,
+    ) -> bytes:
+        """BTCQ: sign a P2MLDSA input. key_seed is the 32-byte ML-DSA-65 key generation seed.
+        Returns the signature (with its sighash byte unless SIGHASH_DEFAULT) followed by the
+        1,952-byte public key, as stored in sigs_ecdsa for MLDSADescriptor."""
+        from . import mldsa
+        txin = self.inputs()[txin_index]
+        txin.validate_data(for_signing=True)
+        pubkey, seckey = mldsa.keygen(key_seed)
+        if mldsa.program_from_pubkey(pubkey) != program:
+            raise Exception("ML-DSA key does not match the output being spent")
+        pre_hash = self.serialize_preimage(txin_index, sighash_cache=sighash_cache)
+        msg = mldsa.sighash_message(pre_hash)
+        sig = mldsa.sign(seckey, msg)
+        if not mldsa.verify(sig, msg, pubkey):
+            raise Exception("ML-DSA signature failed to verify")
+        sighash = txin.sighash if txin.sighash is not None else Sighash.DEFAULT
+        return sig + Sighash.to_sigbytes(sighash) + pubkey
 
     def sign_txin(
         self,

@@ -418,6 +418,9 @@ class Descriptor(object):
     def is_taproot(self) -> bool:
         return False
 
+    def is_mldsa(self) -> bool:
+        return False
+
     def get_all_pubkeys(self) -> Set[bytes]:
         """Returns set of pubkeys that appear at any level in this descriptor."""
         assert not self.is_range()
@@ -448,6 +451,8 @@ class Descriptor(object):
             return "p2pkh"
         elif isinstance(self, WPKHDescriptor):
             return "p2wpkh"
+        elif isinstance(self, MLDSADescriptor):
+            return "p2mldsa"
         elif isinstance(self, SHDescriptor) and isinstance(self.subdescriptors[0], WPKHDescriptor):
             return "p2wpkh-p2sh"
         elif isinstance(self, SHDescriptor) and isinstance(self.subdescriptors[0], MultisigDescriptor):
@@ -585,6 +590,57 @@ class WPKHDescriptor(Descriptor):
         return len(signatures), 1
 
     def is_segwit(self) -> bool:
+        return True
+
+    def get_simple_singlesig(self) -> Optional['Descriptor']:
+        return self
+
+
+class MLDSADescriptor(Descriptor):
+    """
+    BTCQ: a ``mldsa(PROGRAM)`` descriptor, a P2MLDSA output (witness v2, ML-DSA-65).
+
+    The "pubkey" of this descriptor is the 32-byte witness program, SHA256 of the
+    1,952-byte ML-DSA-65 public key, as in BTCQ Core's public ``mldsa(PROGRAM)`` form.
+    The key itself only appears in the witness: <signature> <public key>.
+    In sigdata, the value for the program is the signature followed by the public key.
+    """
+    def __init__(
+        self,
+        pubkey: 'PubkeyProvider'
+    ) -> None:
+        super().__init__([pubkey], [], "mldsa")
+
+    def expand(self, *, pos: Optional[int] = None) -> "ExpandedScripts":
+        program = self.pubkeys[0].get_pubkey_bytes(pos=pos)
+        if len(program) != 32:
+            raise ValueError(f"mldsa() program must be 32 bytes, got {len(program)}")
+        output_script = construct_script([2, program])
+        return ExpandedScripts(output_script=output_script)
+
+    def _satisfy_inner(self, *, sigdata=None, allow_dummy=False) -> ScriptSolutionInner:
+        from . import mldsa
+        if sigdata is None: sigdata = {}
+        assert not self.is_range()
+        program = self.pubkeys[0].get_pubkey_bytes()
+        sig_and_pubkey = sigdata.get(program)
+        if sig_and_pubkey is None and allow_dummy:
+            sig_and_pubkey = bytes(mldsa.SIGNATURE_SIZE) + bytes(mldsa.PUBKEY_SIZE)
+        if sig_and_pubkey is None:
+            raise MissingSolutionPiece(f"no ML-DSA signature for program {program.hex()}")
+        sig, pubkey = sig_and_pubkey[:-mldsa.PUBKEY_SIZE], sig_and_pubkey[-mldsa.PUBKEY_SIZE:]
+        return ScriptSolutionInner(
+            witness_items=(sig, pubkey),
+        )
+
+    def get_satisfaction_progress(self, *, sigdata=None) -> Tuple[int, int]:
+        if sigdata is None: sigdata = {}
+        return len(list(sigdata.values())), 1
+
+    def is_segwit(self) -> bool:
+        return True
+
+    def is_mldsa(self) -> bool:
         return True
 
     def get_simple_singlesig(self) -> Optional['Descriptor']:
@@ -972,6 +1028,13 @@ def _parse_descriptor(desc: str, *, ctx: '_ParseDescriptorContext') -> 'Descript
         if expr:
             raise ValueError("More than one pubkey in wpkh descriptor")
         return WPKHDescriptor(pubkey)
+    if func == "mldsa":
+        if ctx != _ParseDescriptorContext.TOP:
+            raise ValueError("Can only have mldsa() at top level")
+        pubkey = PubkeyProvider.parse(expr)
+        if len(pubkey.get_pubkey_bytes()) != 32:
+            raise ValueError("mldsa() takes the 32-byte witness program in hex")
+        return MLDSADescriptor(pubkey)
     if func == "sh":
         if ctx != _ParseDescriptorContext.TOP:
             raise ValueError("Can only have sh() at top level")
@@ -1047,6 +1110,8 @@ def get_singlesig_descriptor_from_legacy_leaf(*, pubkey: str, script_type: str) 
     elif script_type == 'p2wpkh-p2sh':
         wpkh = WPKHDescriptor(pubkey=pubkey)
         return SHDescriptor(subdescriptor=wpkh)
+    elif script_type == 'p2mldsa':
+        return MLDSADescriptor(pubkey=pubkey)
     else:
         raise NotLegacySinglesigScriptType(f"unexpected {script_type=}")
 
@@ -1062,8 +1127,10 @@ def create_dummy_descriptor_from_address(addr: Optional[str]) -> 'Descriptor':
     # the estimation will not be precise.
     def guess_script_type(addr: Optional[str]) -> str:
         if addr is None:
-            return 'p2wpkh'  # the default guess
+            return 'p2mldsa' if constants.net.BTCQ else 'p2wpkh'  # the default guess
         witver, witprog = segwit_addr.decode_segwit_address(constants.net.SEGWIT_HRP, addr)
+        if witprog is not None and witver == 2:
+            return 'p2mldsa'
         if witprog is not None:
             return 'p2wpkh'
         addrtype, hash_160_ = bitcoin.b58_address_to_hash160(addr)
@@ -1074,6 +1141,9 @@ def create_dummy_descriptor_from_address(addr: Optional[str]) -> 'Descriptor':
         raise Exception(f'unrecognized address: {repr(addr)}')
 
     script_type = guess_script_type(addr)
+    if script_type == 'p2mldsa':
+        witver, witprog = segwit_addr.decode_segwit_address(constants.net.SEGWIT_HRP, addr)
+        return MLDSADescriptor(pubkey=PubkeyProvider.parse(bytes(witprog).hex()))
     # guess pubkey-len to be 33-bytes:
     pubkey = ecc.GENERATOR.get_public_key_bytes(compressed=True).hex()
     desc = get_singlesig_descriptor_from_legacy_leaf(pubkey=pubkey, script_type=script_type)

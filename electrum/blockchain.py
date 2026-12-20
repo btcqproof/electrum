@@ -42,6 +42,12 @@ CHUNK_SIZE = 2016  # num headers in a difficulty retarget period
 
 # see https://github.com/bitcoin/bitcoin/blob/feedb9c84e72e4fff489810a2bbeec09bcda5763/src/chainparams.cpp#L76
 MAX_TARGET = 0x00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff  # compact: 0x1d00ffff
+# BTCQ: proof-of-work limits (Consensus::Params::powLimit) and the AuxPoW version bit
+MAX_TARGET_BTCQ = {
+    'mainnet': MAX_TARGET,
+    'testnet': 0x00000377ae000000000000000000000000000000000000000000000000000000,
+}
+BTCQ_VERSION_AUXPOW = 0x100
 
 
 class MissingHeader(Exception):
@@ -382,6 +388,9 @@ class Blockchain(Logger):
             raise InvalidHeader("hash mismatches with expected: {} vs {}".format(expected_header_hash, _hash))
         if prev_hash != header.get('prev_block_hash'):
             raise InvalidHeader("prev hash mismatch: %s vs %s" % (prev_hash, header.get('prev_block_hash')))
+        if constants.net.BTCQ:
+            cls.verify_header_btcq(header)
+            return
         if constants.net.TESTNET:
             return
         bits = cls.target_to_bits(target)
@@ -389,6 +398,20 @@ class Blockchain(Logger):
             raise InvalidHeader("bits mismatch: %s vs %s" % (bits, header.get('bits')))
         _pow_hash = pow_hash_header(header)
         pow_hash_as_num = int.from_bytes(bfh(_pow_hash), byteorder='big')
+        if pow_hash_as_num > target:
+            raise InvalidHeader(f"insufficient proof of work: {pow_hash_as_num} vs target {target}")
+
+    @classmethod
+    def verify_header_btcq(cls, header: dict) -> None:
+        """BTCQ: the target comes from ASERT (per block) and merge-mined blocks carry their proof
+        of work in an AuxPoW that the server does not send with 80-byte headers. Check what the
+        header alone proves: a directly mined header must meet the target in its own bits."""
+        target = cls.bits_to_target(header.get('bits'))
+        if target <= 0 or target > MAX_TARGET_BTCQ.get(constants.net.NET_NAME, MAX_TARGET):
+            raise InvalidHeader(f"target out of range: {target}")
+        if header.get('version', 0) & BTCQ_VERSION_AUXPOW:
+            return
+        pow_hash_as_num = int.from_bytes(bfh(pow_hash_header(header)), byteorder='big')
         if pow_hash_as_num > target:
             raise InvalidHeader(f"insufficient proof of work: {pow_hash_as_num} vs target {target}")
 
@@ -604,7 +627,7 @@ class Blockchain(Logger):
 
     def get_target(self, index: int) -> int:
         # compute target from chunk x, used in chunk x+1
-        if constants.net.TESTNET:
+        if constants.net.TESTNET or constants.net.BTCQ:
             return 0
         if index == -1:
             return MAX_TARGET
@@ -676,8 +699,9 @@ class Blockchain(Logger):
     def get_chainwork(self, height=None) -> int:
         if height is None:
             height = max(0, self.height())
-        if constants.net.TESTNET:
+        if constants.net.TESTNET or constants.net.BTCQ:
             # On testnet/regtest, difficulty works somewhat different.
+            # BTCQ: ASERT adjusts every block; chains are compared by length.
             # It's out of scope to properly implement that.
             return height
         last_retarget = height // CHUNK_SIZE * CHUNK_SIZE - 1

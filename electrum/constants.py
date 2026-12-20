@@ -56,9 +56,9 @@ def create_fallback_node_list(fallback_nodes_dict: dict[str, dict]) -> List[LNPe
     return fallback_nodes
 
 
-GIT_REPO_URL = "https://github.com/spesmilo/electrum"
-GIT_REPO_ISSUES_URL = "https://github.com/spesmilo/electrum/issues"
-RELEASE_NOTES_URL = "https://raw.githubusercontent.com/spesmilo/electrum/refs/heads/master/RELEASE-NOTES"
+GIT_REPO_URL = "https://github.com/btcqproof/electrum"
+GIT_REPO_ISSUES_URL = "https://github.com/btcqproof/electrum/issues"
+RELEASE_NOTES_URL = "https://raw.githubusercontent.com/btcqproof/electrum/refs/heads/btcq/RELEASE-NOTES"
 BIP39_WALLET_FORMATS = read_json('bip39_wallet_formats.json')
 
 
@@ -66,6 +66,7 @@ class AbstractNet:
 
     NET_NAME: str
     TESTNET: bool
+    BTCQ: bool = False  # BTCQ networks: ML-DSA (P2MLDSA) wallets only, no Lightning
     WIF_PREFIX: int
     ADDRTYPE_P2PKH: int
     ADDRTYPE_P2SH: int
@@ -145,16 +146,18 @@ class AbstractNet:
 
 class BitcoinMainnet(AbstractNet):
 
+    # BTCQ mainnet (Bitcoin Quantum Proof). Only P2MLDSA (btcq1z...) and P2QSH outputs exist.
     NET_NAME = "mainnet"
     TESTNET = False
+    BTCQ = True
     WIF_PREFIX = 0x80
     ADDRTYPE_P2PKH = 0
     ADDRTYPE_P2SH = 5
-    SEGWIT_HRP = "bc"
-    BOLT11_HRP = SEGWIT_HRP
-    GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"
+    SEGWIT_HRP = "btcq"
+    BOLT11_HRP = "lnbtcq"
+    GENESIS = "0000000082cc99e07b82609fa3a00774a40871904a15932bb9ab34ff66d68a2b"
     DEFAULT_PORTS = {'t': '50001', 's': '50002'}
-    BLOCK_HEIGHT_FIRST_LIGHTNING_CHANNELS = 497000
+    BLOCK_HEIGHT_FIRST_LIGHTNING_CHANNELS = 0
 
     XPRV_HEADERS = {
         'standard':    0x0488ade4,  # xprv
@@ -174,11 +177,7 @@ class BitcoinMainnet(AbstractNet):
     XPUB_HEADERS_INV = inv_dict(XPUB_HEADERS)
     BIP44_COIN_TYPE = 0
     LN_REALM_BYTE = 0
-    LN_DNS_SEEDS = [
-        'nodes.lightning.directory.',
-        'lseed.bitcoinstats.com.',
-        'lseed.darosior.ninja',
-    ]
+    LN_DNS_SEEDS = []
 
     @classmethod
     def datadir_subdir(cls):
@@ -187,14 +186,16 @@ class BitcoinMainnet(AbstractNet):
 
 class BitcoinTestnet(AbstractNet):
 
+    # BTCQ public testnet (BTCQ Core: -testnet4)
     NET_NAME = "testnet"
     TESTNET = True
+    BTCQ = True
     WIF_PREFIX = 0xef
     ADDRTYPE_P2PKH = 111
     ADDRTYPE_P2SH = 196
-    SEGWIT_HRP = "tb"
-    BOLT11_HRP = SEGWIT_HRP
-    GENESIS = "000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943"
+    SEGWIT_HRP = "tbtcq"
+    BOLT11_HRP = "lntbtcq"
+    GENESIS = "0000026cbddde0b81ce27ae4d199f3f4caab9ddb1d05533f360f35556335ae10"
     DEFAULT_PORTS = {'t': '51001', 's': '51002'}
 
     XPRV_HEADERS = {

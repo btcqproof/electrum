@@ -749,6 +749,123 @@ class BIP32_KeyStore(Xpub, Deterministic_KeyStore):
         return node.to_xprv()
 
 
+class MLDSA_KeyStore(BIP32_KeyStore):
+    """BTCQ: ML-DSA-65 keys (P2MLDSA, witness v2), compatible with BTCQ Core.
+
+    The keystore holds the BIP32 node at m/7333'/{0' mainnet, 1' test chains}/0' of the
+    wallet seed (encrypted like any xprv). Below it, the hardened children 0' (receive)
+    and 1' (change) are the two "secrets" of BTCQ Core's mldsa() descriptors, and key i
+    of a chain is the ML-DSA-65 key pair generated from
+        seed_i = TaggedHash("BTCQ/MLDSAKeyDerive", secret || ser32le(i)).
+    ML-DSA has no public derivation, so the 32-byte witness programs (SHA256 of each
+    public key) are cached in the wallet file, and the cache is extended whenever the
+    keys are unlocked. Within this keystore, a "pubkey" is a witness program.
+    """
+
+    type = 'mldsa'
+    CACHE_STEP = 1000  # programs derived per chain at a time
+
+    def __init__(self, d: dict):
+        BIP32_KeyStore.__init__(self, d)
+        progs = d.get('mldsa_programs') or {}
+        self._programs = {0: list(progs.get('0', [])), 1: list(progs.get('1', []))}
+
+    @staticmethod
+    def derivation_prefix_for_net() -> str:
+        from . import mldsa
+        coin = 1 if constants.net.TESTNET else 0
+        return f"m/{mldsa.BIP32_PURPOSE}h/{coin}h/0h"
+
+    def dump(self):
+        d = BIP32_KeyStore.dump(self)
+        d['type'] = self.type
+        d['mldsa_programs'] = {'0': list(self._programs[0]), '1': list(self._programs[1])}
+        return d
+
+    def watching_only_keystore(self):
+        raise UserFacingException(_("ML-DSA wallets cannot be made watching-only"))
+
+    def can_have_deterministic_lightning_xprv(self):
+        return False
+
+    def _is_unlocked_without_password(self) -> bool:
+        return self.xprv is not None and is_xprv(self.xprv)
+
+    def _secret(self, for_change: int, password) -> bytes:
+        xprv = self.get_master_private_key(password)
+        node = BIP32Node.from_xkey(xprv).subkey_at_private_derivation([int(for_change) + BIP32_PRIME])
+        return node.eckey.get_secret_bytes()
+
+    def key_seed(self, for_change: int, n: int, password) -> bytes:
+        from . import mldsa
+        return mldsa.derive_key_seed(self._secret(for_change, password), int(n))
+
+    def extend_program_cache(self, password, *, min_size: Optional[int] = None) -> bool:
+        """Derive programs so that each chain has at least min_size (default: one more step).
+        Returns True if anything was added."""
+        from . import mldsa
+        added = False
+        for c in (0, 1):
+            target = min_size if min_size is not None else len(self._programs[c]) + self.CACHE_STEP
+            if len(self._programs[c]) >= target:
+                continue
+            secret = self._secret(c, password)
+            for i in range(len(self._programs[c]), target):
+                pk, _sk = mldsa.keygen(mldsa.derive_key_seed(secret, i))
+                self._programs[c].append(mldsa.program_from_pubkey(pk).hex())
+            added = True
+        return added
+
+    def _derive_pubkey(self, for_change: int, n: int) -> bytes:
+        c, n = int(for_change), int(n)
+        if c not in (0, 1):
+            raise CannotDerivePubkey(f"unexpected chain {c}")
+        if n >= len(self._programs[c]):
+            if not self._is_unlocked_without_password():
+                raise CannotDerivePubkey(_("Enter your password to generate more ML-DSA addresses"))
+            self.extend_program_cache(None, min_size=n + self.CACHE_STEP)
+        return bytes.fromhex(self._programs[c][n])
+
+    def get_pubkey_provider(self, sequence: 'AddressIndexGeneric') -> Optional[PubkeyProvider]:
+        c, n = [int(x) for x in sequence]
+        origin = self.get_key_origin_info()
+        if origin is not None:
+            origin = KeyOriginInfo(fingerprint=origin.fingerprint, path=list(origin.path) + [c, n])
+        return PubkeyProvider(origin=origin, pubkey=self.derive_pubkey(c, n).hex(), deriv_path=None)
+
+    def get_private_key(self, sequence: Sequence[int], password):
+        """Returns the 32-byte ML-DSA-65 key generation seed of (chain, index)."""
+        c, n = sequence
+        return self.key_seed(c, n, password), True
+
+    def sign_transaction(self, tx, password):
+        if self.is_watching_only():
+            return
+        self.check_password(password)
+        BIP32_KeyStore.sign_transaction(self, tx, password)
+        # keep a margin of derived programs ahead of the addresses in use
+        for c in (0, 1):
+            if len(self._programs[c]) < len(self._pubkey_cache) + self.CACHE_STEP // 2:
+                self.extend_program_cache(password)
+                break
+
+    def sign_message(self, sequence, message, password, *, script_type=None) -> bytes:
+        raise UserFacingException(_("Message signing is not available for ML-DSA addresses yet"))
+
+    def decrypt_message(self, sequence, message, password) -> bytes:
+        raise UserFacingException(_("Message encryption is not available for ML-DSA addresses"))
+
+    def get_lightning_xprv(self, password) -> str:
+        raise UserFacingException(_("Lightning is not available on BTCQ"))
+
+    @classmethod
+    def from_bip32_seed(cls, bip32_seed: bytes) -> 'MLDSA_KeyStore':
+        k = cls({})
+        k.add_xprv_from_seed(bip32_seed, xtype='standard', derivation=cls.derivation_prefix_for_net())
+        k.extend_program_cache(None, min_size=cls.CACHE_STEP)
+        return k
+
+
 def _is_maybe_old_hex_seed(text: Any) -> bool:
     # Accept any hex str, even odd length. (though not in the wizard as a user-input hex-seed!)
     # We only ever generated "old" seeds whose hex-char-len is a multiple of 8 (see old_mnemonic.mn_encode),
@@ -1086,6 +1203,9 @@ def from_bip43_rootseed(
     derivation: str,
     xtype: Optional[str] = None,
 ):
+    if constants.net.BTCQ:
+        # BTCQ: the derivation and script type are fixed (m/7333'/coin'/0', P2MLDSA)
+        return MLDSA_KeyStore.from_bip32_seed(root_seed)
     k = BIP32_KeyStore({})
     if xtype is None:
         xtype = xtype_from_derivation(derivation)
@@ -1145,7 +1265,7 @@ def load_keystore(db: 'WalletDB', name: str) -> KeyStore:
         raise WalletFileException(
             'Wallet format requires update.\n'
             'Cannot find keystore for name {}'.format(name))
-    keystore_constructors = {ks.type: ks for ks in [Old_KeyStore, Imported_KeyStore, BIP32_KeyStore]}
+    keystore_constructors = {ks.type: ks for ks in [Old_KeyStore, Imported_KeyStore, BIP32_KeyStore, MLDSA_KeyStore]}
     keystore_constructors['hardware'] = hardware_keystore
     try:
         ks_constructor = keystore_constructors[t]
@@ -1226,6 +1346,13 @@ def from_seed(seed: str, *, passphrase: Optional[str], for_multisig: bool = Fals
             raise Exception("'old'-type electrum seed cannot have passphrase")
         keystore = Old_KeyStore({})
         keystore.add_seed(seed)
+    elif t in ['standard', 'segwit'] and constants.net.BTCQ:
+        if for_multisig:
+            raise BitcoinException(_("Multisig wallets are not available on BTCQ yet"))
+        bip32_seed = Mnemonic.mnemonic_to_seed(seed, passphrase=passphrase)
+        keystore = MLDSA_KeyStore.from_bip32_seed(bip32_seed)
+        keystore.add_seed(seed)
+        keystore.passphrase = passphrase
     elif t in ['standard', 'segwit']:
         keystore = BIP32_KeyStore({})
         keystore.add_seed(seed)
