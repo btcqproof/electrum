@@ -348,8 +348,15 @@ DUST_LIMIT_P2WSH = 330
 DUST_LIMIT_P2WPKH = 294
 
 
+# BTCQ Core: P2MLDSA/P2QSH outputs are spent with an ML-DSA-65 signature and public key (a 5,268-byte
+# witness), so the dust limit is (43 + 41 + 5268 // 4) vbytes * 3 sat/vbyte (policy.cpp GetDustThreshold).
+DUST_LIMIT_BTCQ = 4203
+
+
 def dust_threshold(network: 'Network' = None) -> int:
     """Returns the dust limit in satoshis."""
+    if constants.net.BTCQ:
+        return DUST_LIMIT_BTCQ
     return DUST_LIMIT_P2PKH
 
 
