@@ -126,12 +126,13 @@ class WalletInfoDialog(WindowModalDialog):
                 label = f'{ks.label}' if hasattr(ks, 'label') and ks.label else ''
                 ks_vbox.addWidget(QLabel(_('Type') + ': ' + f'{ks.get_type_text()}' + ' ' + label))
 
-                mpk_text = ShowQRTextEdit(ks.get_master_public_key(), config=config)
-                mpk_text.setMaximumHeight(max(150, 10 * font_height()))
-                mpk_text.addCopyButton()
-                run_hook('show_xpub_button', mpk_text, ks)
-                ks_vbox.addWidget(WWLabel(_("Master Public Key")))
-                ks_vbox.addWidget(mpk_text)
+                if ks.get_master_public_key():  # BTCQ: ML-DSA keystores have none to show
+                    mpk_text = ShowQRTextEdit(ks.get_master_public_key(), config=config)
+                    mpk_text.setMaximumHeight(max(150, 10 * font_height()))
+                    mpk_text.addCopyButton()
+                    run_hook('show_xpub_button', mpk_text, ks)
+                    ks_vbox.addWidget(WWLabel(_("Master Public Key")))
+                    ks_vbox.addWidget(mpk_text)
 
                 der_path_hbox = QHBoxLayout()
                 der_path_hbox.setContentsMargins(0, 0, 0, 0)

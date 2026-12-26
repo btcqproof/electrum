@@ -425,7 +425,7 @@ class QEWallet(AuthMixin, QObject, QtEventListener):
 
     @pyqtProperty(str, notify=dataChanged)
     def masterPubkey(self):
-        return self.wallet.get_master_public_key()
+        return self.wallet.get_master_public_key() or ''
 
     @pyqtProperty(bool, notify=dataChanged)
     def canSignWithoutServer(self):

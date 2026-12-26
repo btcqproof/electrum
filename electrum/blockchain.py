@@ -30,6 +30,7 @@ from . import util
 from .bitcoin import hash_encode
 from .crypto import sha256d
 from . import constants
+from . import btcq_pow
 from .util import bfh, with_lock
 from .logging import Logger
 
@@ -48,6 +49,18 @@ MAX_TARGET_BTCQ = {
     'testnet': 0x00000377ae000000000000000000000000000000000000000000000000000000,
 }
 BTCQ_VERSION_AUXPOW = 0x100
+
+# BTCQ: hashes of merge-mined headers whose AuxPoW the network layer has fetched and checked
+# (btcq_pow.check_auxpow). The 80-byte headers servers send do not carry the AuxPoW, so a merge-mined
+# header is only accepted once its hash is here.
+_BTCQ_POW_CHECKED = set()  # type: set[str]
+_BTCQ_POW_CHECKED_MAX = 200_000
+
+
+def btcq_mark_pow_checked(header_hash: str) -> None:
+    if len(_BTCQ_POW_CHECKED) >= _BTCQ_POW_CHECKED_MAX:
+        _BTCQ_POW_CHECKED.clear()
+    _BTCQ_POW_CHECKED.add(header_hash)
 
 
 class MissingHeader(Exception):
@@ -403,17 +416,38 @@ class Blockchain(Logger):
 
     @classmethod
     def verify_header_btcq(cls, header: dict) -> None:
-        """BTCQ: the target comes from ASERT (per block) and merge-mined blocks carry their proof
-        of work in an AuxPoW that the server does not send with 80-byte headers. Check what the
-        header alone proves: a directly mined header must meet the target in its own bits."""
+        """BTCQ proof of work. A directly mined header must meet the target in its own bits. A
+        merge-mined header carries its proof in an AuxPoW, which servers send separately
+        (blockchain.block.auxpow): the network layer checks it and records the header's hash.
+        That the bits are the ASERT target is checked with the previous header (btcq_check_bits)."""
         target = cls.bits_to_target(header.get('bits'))
         if target <= 0 or target > MAX_TARGET_BTCQ.get(constants.net.NET_NAME, MAX_TARGET):
             raise InvalidHeader(f"target out of range: {target}")
         if header.get('version', 0) & BTCQ_VERSION_AUXPOW:
+            if hash_header(header) not in _BTCQ_POW_CHECKED:
+                raise InvalidHeader(f"AuxPoW of merge-mined header {header.get('block_height')} not checked")
             return
         pow_hash_as_num = int.from_bytes(bfh(pow_hash_header(header)), byteorder='big')
         if pow_hash_as_num > target:
             raise InvalidHeader(f"insufficient proof of work: {pow_hash_as_num} vs target {target}")
+
+    def btcq_check_bits(self, header: dict, prev_header: Optional[dict], genesis: Optional[dict] = None) -> None:
+        """BTCQ: a header's bits must be the ASERT target computed from the previous header."""
+        height = header['block_height']
+        if height == 0:
+            return
+        if prev_header is None:
+            raise MissingHeader(height - 1)
+        genesis = genesis or self.read_header(0)
+        if genesis is None:
+            raise MissingHeader(0)
+        params = btcq_pow.ASERT_PARAMS[constants.net.NET_NAME]
+        try:
+            expected = btcq_pow.next_bits(params, genesis, prev_header, header)
+        except btcq_pow.PowError as e:
+            raise InvalidHeader(f"bad difficulty input at {height}: {e}") from e
+        if expected != header.get('bits'):
+            raise InvalidHeader(f"bits mismatch at {height}: {expected:#x} expected, got {header.get('bits'):#x}")
 
     def verify_chunk(self, index: int, data: bytes) -> None:
         start_height = index * CHUNK_SIZE
@@ -422,6 +456,8 @@ class Blockchain(Logger):
         prev_hash = self.get_hash(start_height - 1)
         target = self.get_target(index-1)
         num = len(data) // HEADER_SIZE
+        prev_header = self.read_header(start_height - 1) if constants.net.BTCQ else None
+        genesis = None
         for i in range(num):
             height = start_height + i
             try:
@@ -431,6 +467,11 @@ class Blockchain(Logger):
             raw_header = data[i*HEADER_SIZE : (i+1)*HEADER_SIZE]
             header = deserialize_header(raw_header, index*CHUNK_SIZE + i)
             self.verify_header(header, prev_hash, target, expected_header_hash)
+            if constants.net.BTCQ:
+                if height == 0:
+                    genesis = header
+                self.btcq_check_bits(header, prev_header, genesis)
+                prev_header = header
             prev_hash = hash_header(header)
 
     @with_lock
@@ -699,9 +740,10 @@ class Blockchain(Logger):
     def get_chainwork(self, height=None) -> int:
         if height is None:
             height = max(0, self.height())
-        if constants.net.TESTNET or constants.net.BTCQ:
+        if constants.net.BTCQ:
+            return self._btcq_chainwork(height)
+        if constants.net.TESTNET:
             # On testnet/regtest, difficulty works somewhat different.
-            # BTCQ: ASERT adjusts every block; chains are compared by length.
             # It's out of scope to properly implement that.
             return height
         last_retarget = height // CHUNK_SIZE * CHUNK_SIZE - 1
@@ -723,6 +765,47 @@ class Blockchain(Logger):
         work_in_last_partial_chunk = (height % CHUNK_SIZE + 1) * work_in_single_header
         return running_total + work_in_last_partial_chunk
 
+    def _btcq_chainwork(self, height: int) -> int:
+        """BTCQ: total work of the chain up to `height`, summed from each header's bits (ASERT sets
+        a new target at every block). Totals are cached at chunk boundaries by block hash."""
+        if height < 0:
+            return 0
+        boundary = (height + 1) // CHUNK_SIZE * CHUNK_SIZE - 1   # last full chunk's end, or -1
+        cached = boundary
+        while cached >= 0 and _CHAINWORK_CACHE.get(self.get_hash(cached)) is None:
+            cached -= CHUNK_SIZE
+        total = _CHAINWORK_CACHE[self.get_hash(cached)] if cached >= 0 else 0
+        h = cached + 1
+        for raw in self._btcq_read_raw_headers(cached + 1, height):
+            total += btcq_pow.header_work(int.from_bytes(raw[72:76], 'little'))
+            if (h + 1) % CHUNK_SIZE == 0:
+                _CHAINWORK_CACHE[hash_raw_header(raw)] = total
+            h += 1
+        return total
+
+    @with_lock
+    def _btcq_read_raw_headers(self, start: int, end: int) -> Sequence[bytes]:
+        """Raw headers at heights start..end (inclusive), read in bulk from this chain's file
+        and its parents'."""
+        if end < start:
+            return []
+        if start < self.forkpoint:
+            below = self.parent._btcq_read_raw_headers(start, min(end, self.forkpoint - 1))
+            return list(below) + list(self._btcq_read_raw_headers(self.forkpoint, end))
+        if end > self.height():
+            raise MissingHeader(end)
+        name = self.path()
+        self.assert_headers_file_available(name)
+        with open(name, 'rb') as f:
+            f.seek((start - self.forkpoint) * HEADER_SIZE)
+            data = f.read((end - start + 1) * HEADER_SIZE)
+        if len(data) != (end - start + 1) * HEADER_SIZE:
+            raise MissingHeader(end)
+        raws = [data[i:i + HEADER_SIZE] for i in range(0, len(data), HEADER_SIZE)]
+        if any(r == bytes(HEADER_SIZE) for r in raws):
+            raise MissingHeader(start)
+        return raws
+
     def can_connect(self, header: Optional[dict], *, check_height: bool = True) -> bool:
         if header is None:
             return False
@@ -743,6 +826,8 @@ class Blockchain(Logger):
             return False
         try:
             self.verify_header(header, prev_hash, target)
+            if constants.net.BTCQ:
+                self.btcq_check_bits(header, self.read_header(height - 1))
         except BaseException as e:
             return False
         return True

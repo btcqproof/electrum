@@ -4470,6 +4470,11 @@ class Standard_Wallet(Simple_Wallet, Deterministic_Wallet):
         self.keystore = load_keystore(self.db, 'keystore')  # type: KeyStoreWithMPK
         if getattr(self.keystore, 'type', None) == 'mldsa':
             self.txin_type = 'p2mldsa'  # BTCQ
+            if self.keystore.is_requesting_to_be_rewritten_to_wallet_file:
+                # written by an earlier version with the xpub in it: remove it from the file now
+                self.db.put('keystore', self.keystore.dump())
+                self.keystore.is_requesting_to_be_rewritten_to_wallet_file = False
+                self.db.write()
             return
         try:
             xtype = bip32.xpub_type(self.keystore.xpub)

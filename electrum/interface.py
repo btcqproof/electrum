@@ -911,7 +911,38 @@ class Interface(Logger, EventListener):
             return blockchain.deserialize_header(raw_header, height)
         self.logger.info(f'requesting block header {height} in {mode=}')
         res = await self.session.send_request('blockchain.block.header', [height], timeout=timeout)
-        return blockchain.deserialize_header(bytes.fromhex(res), height)
+        raw_header = bytes.fromhex(res)
+        if constants.net.BTCQ and len(raw_header) == HEADER_SIZE:
+            await self._btcq_check_pow(height, [raw_header], timeout=timeout)
+        return blockchain.deserialize_header(raw_header, height)
+
+    async def _btcq_check_pow(self, start_height: int, raw_headers: Sequence[bytes], *, timeout=None) -> None:
+        """BTCQ: check the proof of work of headers from the server. A merge-mined header's proof is
+        its AuxPoW, which the server sends separately (blockchain.block.auxpow): fetch and check it,
+        then record the header so that blockchain.verify_header accepts it."""
+        from . import btcq_pow
+        flagged = [i for i, raw in enumerate(raw_headers)
+                   if int.from_bytes(raw[0:4], 'little') & btcq_pow.VERSION_AUXPOW
+                   and blockchain.hash_raw_header(raw) not in blockchain._BTCQ_POW_CHECKED]
+        if not flagged:
+            return
+        first, last = flagged[0], flagged[-1]
+        res = await self.session.send_request(
+            'blockchain.block.auxpow', [start_height + first, last - first + 1], timeout=timeout)
+        auxpows = assert_dict_contains_field(res, field_name='auxpow')
+        assert_list_or_tuple(auxpows)
+        if len(auxpows) != last - first + 1:
+            raise RequestCorrupted(f"asked for {last - first + 1} AuxPoW, got {len(auxpows)}")
+        for i in flagged:
+            item = auxpows[i - first]
+            assert_hex_str(item)
+            try:
+                btcq_pow.check_header_pow(raw_headers[i], bytes.fromhex(item))
+            except btcq_pow.PowError as e:
+                raise GracefulDisconnect(
+                    f"server sent a merge-mined header without valid proof of work "
+                    f"at height {start_height + i}: {e}", log_level=logging.WARNING) from e
+            blockchain.btcq_mark_pow_checked(blockchain.hash_raw_header(raw_headers[i]))
 
     async def get_block_headers(
         self,
@@ -969,6 +1000,8 @@ class Interface(Logger, EventListener):
             if end_height < self.tip:  # still below tip. why did server not send more?!
                 raise RequestCorrupted(
                     f"asked for {count} headers but got fewer: {res['count']}. ({start_height=}, {self.tip=})")
+        if constants.net.BTCQ and headers:
+            await self._btcq_check_pow(start_height, headers, timeout=timeout)
         # checks done.
         return headers
 
@@ -1178,6 +1211,8 @@ class Interface(Logger, EventListener):
             header_bytes = bfh(header_hex)
             assert len(resp_header) == 2, f"resp_header contains redundant fields. got {resp_header.keys()}"
             header_dict = blockchain.deserialize_header(header_bytes, height)
+            if constants.net.BTCQ:
+                await self._btcq_check_pow(height, [header_bytes])
             # process header
             if height < constants.net.max_checkpoint():
                 raise GracefulDisconnect(

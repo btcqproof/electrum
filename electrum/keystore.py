@@ -760,6 +760,13 @@ class MLDSA_KeyStore(BIP32_KeyStore):
     ML-DSA has no public derivation, so the 32-byte witness programs (SHA256 of each
     public key) are cached in the wallet file, and the cache is extended whenever the
     keys are unlocked. Within this keystore, a "pubkey" is a witness program.
+
+    The xpub of the BIP32 node is never written to the wallet file nor shown: its secp256k1
+    public key and chain code are all a quantum computer would need to recover the node, and
+    with it every ML-DSA key. The file keeps only SHA256 of the xpub ('xpub_hash', to check
+    the password), and in memory self.xpub is a placeholder with the node's version, depth and
+    parent fingerprint but the public point G and a zero chain code. Wallets written by
+    earlier versions are rewritten without their xpub when loaded.
     """
 
     type = 'mldsa'
@@ -769,6 +776,57 @@ class MLDSA_KeyStore(BIP32_KeyStore):
         BIP32_KeyStore.__init__(self, d)
         progs = d.get('mldsa_programs') or {}
         self._programs = {0: list(progs.get('0', [])), 1: list(progs.get('1', []))}
+        self.xpub_hash = d.get('xpub_hash')  # type: Optional[str]
+        if not self.xpub and d.get('xpub_placeholder'):
+            self.xpub = d['xpub_placeholder']
+        if self.xpub and not self._is_placeholder(self.xpub):
+            # written by an earlier version: drop the real xpub from memory and from the file
+            self._redact_xpub(self.xpub)
+            self.is_requesting_to_be_rewritten_to_wallet_file = True
+
+    @staticmethod
+    def _xpub_hash(xpub: str) -> str:
+        return sha256(xpub.encode('ascii')).hex()
+
+    @staticmethod
+    def _placeholder_for(xpub: str) -> str:
+        node = BIP32Node.from_xkey(xpub)
+        g = ecc.ECPubkey(ecc.ECPrivkey.from_secret_scalar(1).get_public_key_bytes())  # the generator G
+        return node._replace(eckey=g, chaincode=bytes(32)).to_xpub()
+
+    @classmethod
+    def _is_placeholder(cls, xpub: str) -> bool:
+        return BIP32Node.from_xkey(xpub).chaincode == bytes(32)
+
+    def _redact_xpub(self, xpub: str) -> None:
+        self.xpub_hash = self._xpub_hash(xpub)
+        self.xpub = self._placeholder_for(xpub)
+        self._xpub_bip32_node = None
+        self.xpub_receive = self.xpub_change = None
+
+    def add_xprv(self, xprv: str) -> None:
+        BIP32_KeyStore.add_xprv(self, xprv)   # also checks the key origin against the real xpub
+        self._redact_xpub(self.xpub)
+
+    def add_xprv_from_seed(self, bip32_seed: bytes, *, xtype: str, derivation: str) -> None:
+        rootnode = BIP32Node.from_rootseed(bip32_seed, xtype=xtype)
+        node = rootnode.subkey_at_private_derivation(derivation)
+        BIP32_KeyStore.add_xprv(self, node.to_xprv())
+        self.add_key_origin_from_root_node(derivation_prefix=derivation, root_node=rootnode)
+        self._redact_xpub(self.xpub)
+
+    def get_master_public_key(self):
+        return None
+
+    @also_test_none_password
+    def check_password(self, password):
+        xprv = pw_decode(self.xprv, password, version=self.pw_hash_version)
+        try:
+            real_xpub = bip32.xpub_from_xprv(xprv)
+        except BaseDecodeError as e:
+            raise InvalidPassword() from e
+        if self.xpub_hash is None or self._xpub_hash(real_xpub) != self.xpub_hash:
+            raise InvalidPassword()
 
     @staticmethod
     def derivation_prefix_for_net() -> str:
@@ -780,6 +838,9 @@ class MLDSA_KeyStore(BIP32_KeyStore):
         d = BIP32_KeyStore.dump(self)
         d['type'] = self.type
         d['mldsa_programs'] = {'0': list(self._programs[0]), '1': list(self._programs[1])}
+        d.pop('xpub', None)
+        d['xpub_hash'] = self.xpub_hash
+        d['xpub_placeholder'] = self.xpub   # version, depth and parent fingerprint only
         return d
 
     def watching_only_keystore(self):
